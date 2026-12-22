@@ -1,0 +1,15 @@
+{
+  "name": "duckduck",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test:frontend": "node --test tests/frontend.test.mjs",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "check": "node --check frontend/render.js && node --check frontend/main.js && node --check frontend/extract.js && node --check frontend/compress.js && node --test tests/frontend.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

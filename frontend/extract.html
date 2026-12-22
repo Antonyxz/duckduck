@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DuckDuck 智能解压</title>
+  <link rel="stylesheet" href="extract.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <img class="logo" src="duck.png" alt="" />
+      <div class="text">
+        <div id="file" class="file">正在准备…</div>
+        <div id="label" class="label">正在准备解压…</div>
+      </div>
+    </div>
+    <div class="track"><div id="fill" class="fill"></div></div>
+    <div class="foot">
+      <span id="pct" class="pct"></span>
+      <button id="closeBtn" class="close" hidden>关闭</button>
+    </div>
+  </div>
+  <script src="extract.js"></script>
+</body>
+</html>

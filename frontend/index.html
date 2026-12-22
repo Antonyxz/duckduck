@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DuckDuck</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div id="app">
+  <div class="toolbar">
+    <button id="openBtn" class="icon-btn" data-tip="打开压缩包" aria-label="打开压缩包">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        <path d="M3 10h18"/>
+      </svg>
+    </button>
+    <button id="smartExtractBtn" class="icon-btn" data-tip="智能解压到当前文件夹" aria-label="智能解压到当前文件夹" disabled>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v11"/>
+        <path d="m7.5 10 4.5 4.5L16.5 10"/>
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+      </svg>
+    </button>
+    <span class="flex"></span>
+  </div>
+
+  <div class="addressbar">
+    <button id="backBtn" class="abtn" data-tip="后退" aria-label="后退" disabled>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <button id="fwdBtn" class="abtn" data-tip="前进" aria-label="前进" disabled>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+    <button id="upBtn" class="abtn" data-tip="向上" aria-label="向上" disabled>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>
+    </button>
+    <div id="breadcrumb" class="breadcrumb"></div>
+    <input id="searchInput" class="search" type="text" placeholder="搜索压缩包内文件" />
+  </div>
+
+  <div class="main">
+    <aside class="navpane">
+      <div class="nav-title">文件夹</div>
+      <div id="navTree"></div>
+    </aside>
+    <section class="content">
+      <div class="list-head">
+        <button class="sort-btn" data-sort="name">名称<span class="sort-arrow"></span></button>
+        <button class="sort-btn" data-sort="date">修改日期<span class="sort-arrow"></span></button>
+        <button class="sort-btn" data-sort="type">类型<span class="sort-arrow"></span></button>
+        <button class="sort-btn" data-sort="size">大小<span class="sort-arrow"></span></button>
+        <button class="sort-btn" data-sort="packed">压缩后<span class="sort-arrow"></span></button>
+      </div>
+      <div id="listBody" class="list-body"></div>
+      <div id="empty" class="empty-state">
+        <div class="empty-box"><img src="duck.png" alt="DuckDuck" /></div>
+        <div class="empty-main">把压缩包拖到这里</div>
+        <div class="empty-sub">或点左上角的打开图标选择文件 · 支持 zip / 7z / tar / tar.gz / gz</div>
+      </div>
+      <div id="dropMask" class="drop-mask" hidden>松开鼠标以打开压缩包</div>
+    </section>
+    <aside id="previewPane" class="preview-pane" hidden>
+      <div class="preview-head">
+        <span id="previewTitle" class="preview-title"></span>
+      </div>
+      <div id="previewMeta" class="preview-meta"></div>
+      <div id="previewBody" class="preview-body"></div>
+      <div class="preview-foot">按空格键放大预览</div>
+    </aside>
+  </div>
+
+  <div id="progressPanel" class="progress-panel" hidden>
+    <div class="progress-head">
+      <span id="progressLabel">正在解压…</span>
+      <span id="progressPct"></span>
+    </div>
+    <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+  </div>
+
+  <div class="statusbar">
+    <span id="status">就绪</span>
+    <span class="flex"></span>
+    <span id="itemInfo"></span>
+    <span class="ssep"></span>
+    <span id="selInfo"></span>
+    <div class="view-toggle">
+      <button id="viewDetailsBtn" class="vbtn active" data-tip="详细信息" aria-label="详细信息">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button id="viewGridBtn" class="vbtn" data-tip="图标" aria-label="图标">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+<div id="ctxMenu" class="ctx-menu" hidden>
+  <button id="ctxRemove" class="ctx-item">移除</button>
+</div>
+<div id="previewModal" class="preview-modal" hidden>
+  <div class="preview-modal-box">
+    <div class="preview-modal-head">
+      <span id="previewModalTitle"></span>
+      <button id="previewModalClose" class="pmodal-close" aria-label="关闭">&times;</button>
+    </div>
+    <div id="previewModalBody" class="preview-modal-body"></div>
+  </div>
+</div>
+<script src="render.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

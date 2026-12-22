@@ -1,0 +1,10 @@
+# Dependencies
+node_modules/
+
+# Rust / Tauri build output
+src-tauri/target/
+
+# Logs and local temp files
+*.log
+_testlog.txt
+_testerr.txt
