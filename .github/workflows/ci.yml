@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Frontend syntax check
+        run: |
+          node --check frontend/render.js
+          node --check frontend/main.js
+          node --check frontend/extract.js
+          node --check frontend/compress.js
+
+      - name: Frontend tests
+        run: node --test tests/frontend.test.mjs
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Rust build
+        run: cargo build --manifest-path src-tauri/Cargo.toml
