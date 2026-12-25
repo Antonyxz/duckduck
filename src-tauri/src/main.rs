@@ -102,6 +102,7 @@ struct AppState {
     dropped: Mutex<Vec<String>>,
     progress: Arc<Mutex<ProgressInfo>>,
     launch: Mutex<Option<LaunchAction>>,
+    pending_batch: Option<batch_gather::PendingBatch>,
 }
 
 /// 解析启动参数：
@@ -139,15 +140,38 @@ fn parse_launch_action() -> Option<LaunchAction> {
 }
 
 /// 取走启动动作（前端页面加载后调用一次）。
+/// 后台汇总进程会等待同一批路径收集完成后再返回完整列表。
 /// 传入 mode 时只取匹配该模式的启动动作，不匹配则保留给另一个窗口处理。
 #[tauri::command]
-fn take_launch_action(mode: Option<String>, state: State<'_, AppState>) -> Option<LaunchAction> {
-    let mut guard = state.launch.lock().ok()?;
-    match (&*guard, &mode) {
+async fn take_launch_action(
+    mode: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<LaunchAction>, String> {
+    if let Some(pending) = state.pending_batch.clone() {
+        if let Some(want) = &mode {
+            if want != &pending.mode {
+                return Ok(None);
+            }
+        }
+        let p_mode = pending.mode.clone();
+        let paths = tauri::async_runtime::spawn_blocking(move || pending.wait())
+            .await
+            .map_err(|e| format!("等待批量任务失败：{}", e))?;
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(LaunchAction {
+            mode: p_mode,
+            paths,
+        }));
+    }
+    let mut guard = state.launch.lock().map_err(|e| e.to_string())?;
+    let result = match (&*guard, &mode) {
         (Some(a), Some(m)) if &a.mode != m => None,
         (Some(_), _) => guard.take(),
         _ => None,
-    }
+    };
+    Ok(result)
 }
 
 /// 退出任务进度小窗（智能解压 / 压缩）对应的整个进程
@@ -2102,30 +2126,39 @@ fn main() {
         let _ = associations::unregister_associations();
         std::process::exit(0);
     }
-    let state = AppState::default();
-    if let Some(mut action) = parse_launch_action() {
-        // 多选时资源管理器会为每项各启一个进程；先汇总成单一批次
-        if action.mode != "open" {
-            match batch_gather::gather_paths(&action.mode, action.paths) {
-                batch_gather::GatherOutcome::Leader(paths) => action.paths = paths,
-                batch_gather::GatherOutcome::HandedOff => std::process::exit(0),
-            }
+    let mut state = AppState::default();
+    let mut forced_task_mode: Option<String> = None;
+    if let Some(pos) = raw_args.iter().position(|a| a == "--batch-worker") {
+        let mode = raw_args.get(pos + 1).cloned().unwrap_or_default();
+        if !batch_gather::is_task_mode(&mode) {
+            std::process::exit(2);
         }
+        // 多进程同时启动后台汇总进程时只有一个竞选成功，其余直接退出
+        let Some(pending) = batch_gather::start_worker(&mode) else {
+            std::process::exit(0);
+        };
+        state.pending_batch = Some(pending);
+        forced_task_mode = Some(mode);
+    } else if let Some(action) = parse_launch_action() {
+        // 多选时资源管理器按项启动进程：客户端只交接路径并立即退出，
+        // 由独立后台汇总进程等待整批路径后统一弹出一个进度窗口。
+        if batch_gather::is_task_mode(&action.mode)
+            && batch_gather::dispatch_to_worker(&action.mode, &action.paths)
+        {
+            std::process::exit(0);
+        }
+        // 交接失败时退化：本进程按普通任务窗口处理自己的路径
         if let Ok(mut l) = state.launch.lock() {
             *l = Some(action);
         }
     }
-    let task_mode = state
-        .launch
-        .lock()
-        .map(|l| {
-            l.as_ref().and_then(|a| match a.mode.as_str() {
-                "smart-extract" | "compress-zip" | "compress-7z" | "compress-zip-each"
-                | "compress-7z-each" => Some(a.mode.clone()),
-                _ => None,
-            })
-        })
-        .unwrap_or(None);
+    let task_mode = forced_task_mode.or_else(|| {
+        state
+            .launch
+            .lock()
+            .ok()
+            .and_then(|l| l.as_ref().and_then(|a| batch_gather::is_task_mode(&a.mode).then(|| a.mode.clone())))
+    });
     let mut context = tauri::generate_context!();
     if task_mode.is_some() {
         // 右键任务只需要进度窗，跳过主界面的 WebView 和脚本初始化。

@@ -1,25 +1,84 @@
-//! 把资源管理器多选时同时启动的多个任务实例合并为一个批次。
-//! 静态注册表动词在多选时会被资源管理器逐项启动进程；第一个进程通过命名互斥体
-//! 成为汇总者并监听命名管道，其余进程把路径发过来后直接退出，最终只弹一个进度窗。
+//! 多选任务批处理。
+//! 资源管理器对静态注册表动词会逐项启动进程（Win11 在混合选择等场景下还可能按顺序等待每项启动），
+//! 所以每个被启动的客户端进程只把路径交给独立的后台汇总进程后立刻退出；
+//! 汇总进程用命名管道收集同一模式的路径，静默一段时间后启动唯一的进度窗口并处理整批。
 
 use std::collections::HashSet;
+use std::sync::{Arc, Condvar, Mutex};
 
-pub enum GatherOutcome {
-    /// 本进程负责执行，携带合并后的路径列表（包含自己的路径）
-    Leader(Vec<String>),
-    /// 已把路径交给正在运行的汇总者，本进程直接退出
-    HandedOff,
+type BatchSlot = Arc<(Mutex<Option<Vec<String>>>, Condvar)>;
+
+/// 后台汇总进程的等待句柄；前端取启动动作时阻塞到汇总完成。
+#[derive(Clone)]
+pub struct PendingBatch {
+    pub mode: String,
+    slot: BatchSlot,
 }
 
-pub fn gather_paths(mode: &str, local_paths: Vec<String>) -> GatherOutcome {
+impl PendingBatch {
+    fn new(mode: &str) -> Self {
+        Self {
+            mode: mode.to_string(),
+            slot: Arc::new((Mutex::new(None), Condvar::new())),
+        }
+    }
+
+    fn publish(&self, paths: Vec<String>) {
+        let (lock, cv) = &*self.slot;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(paths);
+        cv.notify_all();
+    }
+
+    /// 等待汇总结果（汇总完成的路径列表，可能为空）
+    pub fn wait(&self) -> Vec<String> {
+        let (lock, cv) = &*self.slot;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(paths) = guard.as_ref() {
+                return paths.clone();
+            }
+            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+pub fn is_task_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "smart-extract"
+            | "compress-zip"
+            | "compress-7z"
+            | "compress-zip-each"
+            | "compress-7z-each"
+    )
+}
+
+/// 客户端：把路径交给汇总进程；没有汇总进程时会启动一个。
+/// 返回 false 表示交接失败，本进程按普通任务窗口自行处理。
+pub fn dispatch_to_worker(mode: &str, paths: &[String]) -> bool {
     #[cfg(windows)]
     {
-        windows_impl::gather(mode, local_paths)
+        windows_impl::dispatch(mode, paths)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (mode, paths);
+        false
+    }
+}
+
+/// 汇总进程：竞选成为唯一汇总者并开始收集，返回前端等待用的句柄。
+/// 已有汇总进程在运行时返回 None（该进程应直接退出）。
+pub fn start_worker(mode: &str) -> Option<PendingBatch> {
+    #[cfg(windows)]
+    {
+        windows_impl::start_worker(mode)
     }
     #[cfg(not(windows))]
     {
         let _ = mode;
-        GatherOutcome::Leader(local_paths)
+        None
     }
 }
 
@@ -43,6 +102,8 @@ mod windows_impl {
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread;
@@ -59,11 +120,19 @@ mod windows_impl {
     };
     use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
-    use super::{dedupe_paths, GatherOutcome};
+    use super::{dedupe_paths, PendingBatch};
 
-    const SILENCE_MS: u64 = 220;
-    const MAX_GATHER_MS: u64 = 2500;
-    const CLIENT_WAIT_MS: u64 = 1200;
+    /// 最后一条路径到达后再等这么久，确认资源管理器这一批已经全部启动完
+    const SILENCE_MS: u64 = 800;
+    /// 汇总进程启动后若一直没有任何路径，最多等这么久就退出
+    const INITIAL_WAIT_MS: u64 = 2000;
+    /// 整批最长等待，防止异常情况下窗口永远不开始
+    const MAX_GATHER_MS: u64 = 30000;
+    /// 客户端连接汇总进程的最长等待
+    const CLIENT_WAIT_MS: u64 = 3500;
+    /// 首次连接已有汇总进程的探测时间（之后启动新的汇总进程）
+    const PROBE_MS: u64 = 80;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -90,23 +159,61 @@ mod windows_impl {
         )
     }
 
-    fn send_to_leader(pipe_name: &str, paths: &[String]) -> bool {
+    fn write_paths(pipe_name: &str, paths: &[String]) -> bool {
         let mut payload = String::new();
         for p in paths {
             payload.push_str(p);
             payload.push('\n');
         }
+        if payload.is_empty() {
+            return false;
+        }
+        match OpenOptions::new().write(true).open(pipe_name) {
+            Ok(mut f) => f.write_all(payload.as_bytes()).is_ok() && f.flush().is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    fn spawn_worker(mode: &str) -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let spawned = Command::new(exe)
+            .arg("--batch-worker")
+            .arg(mode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        spawned.is_ok()
+    }
+
+    pub fn dispatch(mode: &str, paths: &[String]) -> bool {
+        let (_, pipe_name) = names(mode);
+        // 先看看已有汇总进程能否直接接收（可能它刚处理完上一位、正在重建管道实例）
+        let probe_deadline = Instant::now() + Duration::from_millis(PROBE_MS);
+        loop {
+            if write_paths(&pipe_name, paths) {
+                return true;
+            }
+            if Instant::now() >= probe_deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+
+        // 启动后台汇总进程；同批多个客户端同时启动时只有一个会竞选成功
+        let _ = spawn_worker(mode);
         let deadline = Instant::now() + Duration::from_millis(CLIENT_WAIT_MS);
         loop {
-            if let Ok(mut f) = OpenOptions::new().write(true).open(pipe_name) {
-                if f.write_all(payload.as_bytes()).is_ok() && f.flush().is_ok() {
-                    return true;
-                }
+            if write_paths(&pipe_name, paths) {
+                return true;
             }
             if Instant::now() >= deadline {
                 return false;
             }
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(8));
         }
     }
 
@@ -163,7 +270,7 @@ mod windows_impl {
     }
 
     fn wake_listener(pipe_name: &str) -> bool {
-        for _ in 0..60 {
+        for _ in 0..80 {
             if let Ok(f) = OpenOptions::new().write(true).open(pipe_name) {
                 drop(f);
                 return true;
@@ -173,7 +280,7 @@ mod windows_impl {
         false
     }
 
-    fn gather_batch(pipe_name: &str, mut paths: Vec<String>) -> Vec<String> {
+    fn gather_loop(pipe_name: &str, pending: &PendingBatch) {
         let (tx, rx) = mpsc::channel::<String>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
@@ -182,11 +289,16 @@ mod windows_impl {
 
         let start = Instant::now();
         let mut last_activity = start;
-        let max_wait = Duration::from_millis(MAX_GATHER_MS);
-        let silence = Duration::from_millis(SILENCE_MS);
+        let mut received_any = false;
+        let mut paths: Vec<String> = Vec::new();
         loop {
             let now = Instant::now();
-            let until = (last_activity + silence).min(start + max_wait);
+            let idle_deadline = if received_any {
+                last_activity + Duration::from_millis(SILENCE_MS)
+            } else {
+                start + Duration::from_millis(INITIAL_WAIT_MS)
+            };
+            let until = idle_deadline.min(start + Duration::from_millis(MAX_GATHER_MS));
             if now >= until {
                 break;
             }
@@ -202,6 +314,7 @@ mod windows_impl {
                     }
                     if added {
                         last_activity = Instant::now();
+                        received_any = true;
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
@@ -213,41 +326,52 @@ mod windows_impl {
         if wake_listener(pipe_name) {
             let _ = listener.join();
         }
-        dedupe_paths(paths)
+        pending.publish(dedupe_paths(paths));
     }
 
-    pub fn gather(mode: &str, local_paths: Vec<String>) -> GatherOutcome {
-        let (mutex_name, pipe_name) = names(mode);
-        let wname = wide(&mutex_name);
-        let handle = match unsafe { CreateMutexW(None, true, PCWSTR(wname.as_ptr())) } {
-            Ok(h) => h,
-            Err(_) => return GatherOutcome::Leader(dedupe_paths(local_paths)),
-        };
-        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-        if already_exists {
-            // 未获得所有权，只关闭句柄
+    pub fn start_worker(mode: &str) -> Option<PendingBatch> {
+        let pending = PendingBatch::new(mode);
+        let pending_for_thread = pending.clone();
+        let mode_for_thread = mode.to_string();
+        let (tx, rx) = mpsc::channel::<bool>();
+        thread::spawn(move || {
+            let (mutex_name, pipe_name) = names(&mode_for_thread);
+            let wname = wide(&mutex_name);
+            let handle = match unsafe { CreateMutexW(None, true, PCWSTR(wname.as_ptr())) } {
+                Ok(h) => h,
+                Err(_) => {
+                    let _ = tx.send(false);
+                    pending_for_thread.publish(Vec::new());
+                    return;
+                }
+            };
+            let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if already_exists {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                let _ = tx.send(false);
+                pending_for_thread.publish(Vec::new());
+                return;
+            }
+            let _ = tx.send(true);
+            gather_loop(&pipe_name, &pending_for_thread);
             unsafe {
+                let _ = ReleaseMutex(handle);
                 let _ = CloseHandle(handle);
             }
-            if send_to_leader(&pipe_name, &local_paths) {
-                return GatherOutcome::HandedOff;
-            }
-            // 汇总者异常退出或已结束：退化为本进程单独处理
-            return GatherOutcome::Leader(dedupe_paths(local_paths));
+        });
+        if rx.recv().unwrap_or(false) {
+            Some(pending)
+        } else {
+            None
         }
-
-        let all = gather_batch(&pipe_name, local_paths);
-        unsafe {
-            let _ = ReleaseMutex(handle);
-            let _ = CloseHandle(handle);
-        }
-        GatherOutcome::Leader(all)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dedupe_paths;
+    use super::{dedupe_paths, is_task_mode};
 
     #[test]
     fn dedupe_is_case_insensitive_and_skips_empty() {
@@ -258,5 +382,13 @@ mod tests {
             "\"D:\\b.zip\"".into(),
         ]);
         assert_eq!(out, vec!["C:\\A\\x.zip".to_string(), "D:\\b.zip".to_string()]);
+    }
+
+    #[test]
+    fn recognizes_task_modes() {
+        assert!(is_task_mode("smart-extract"));
+        assert!(is_task_mode("compress-zip"));
+        assert!(is_task_mode("compress-7z-each"));
+        assert!(!is_task_mode("open"));
     }
 }
