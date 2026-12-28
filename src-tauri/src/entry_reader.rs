@@ -2,10 +2,20 @@
 use super::{detect_format, normalize_sep, prepare_target, safe_target};
 use sevenz_rust::{Archive, BlockDecoder};
 use std::collections::HashSet;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
+
+fn rar_temp_path() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!(
+        "duckduck_rar_{}_{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
 
 // zip 会在每个本地文件头处先定位再跳过文件名。普通 BufReader 的 seek
 // 会丢弃缓冲区，顺序浏览许多小文件时用 seek_relative 复用已读的数据。
@@ -83,6 +93,33 @@ pub fn extract_selection(path: &Path, names: &[String], out: &Path) -> Result<Ve
     let matches = |name: &str| {
         selected.contains(name) || name.match_indices('/').any(|(i, _)| selected.contains(&name[..i]))
     };
+    if detect_format(path) == "rar" {
+        use rar_reader::{Archive, Limits};
+        let mut archive = Archive::open_path(path, Limits::default())
+            .map_err(|e| format!("无法读取 RAR：{}", e))?;
+        let count = archive.entries().len();
+        for index in 0..count {
+            let (name, is_dir, is_file, encrypted) = {
+                let e = &archive.entries()[index];
+                (normalize_sep(&e.name), e.is_dir(), e.is_file(), e.encrypted)
+            };
+            if is_dir || !is_file || encrypted || !matches(&name) {
+                continue;
+            }
+            let target = prepare_target(out, &name, false, true)?
+                .ok_or("非法的条目路径")?;
+            let mut file = File::create(&target).map_err(|e| e.to_string())?;
+            if let Err(e) = archive.extract(index, &mut file) {
+                drop(file);
+                let _ = fs::remove_file(&target);
+                return Err(format!("解压 RAR 条目失败（{}）：{}", name, e));
+            }
+        }
+        return Ok(names.iter()
+            .filter_map(|n| safe_target(out, n))
+            .filter(|p| p != out && p.exists())
+            .collect());
+    }
     visit(path, matches, |name, src| {
         let target = prepare_target(out, name, false, true)?.ok_or("非法的条目路径")?;
         let mut dst = File::create(target).map_err(|e| e.to_string())?;
@@ -112,6 +149,36 @@ fn visit(
             }
             let mut file = zip.by_index(i).map_err(|e| e.to_string())?;
             if !file.is_dir() && !read(&name, &mut file)? {
+                break;
+            }
+        }
+        return Ok(());
+    }
+    if fmt == "rar" {
+        use rar_reader::{Archive, Limits};
+        let mut archive = Archive::open_path(path, Limits::default())
+            .map_err(|e| format!("无法读取 RAR：{}", e))?;
+        let count = archive.entries().len();
+        for index in 0..count {
+            let (name, is_dir, is_file, encrypted) = {
+                let e = &archive.entries()[index];
+                (normalize_sep(&e.name), e.is_dir(), e.is_file(), e.encrypted)
+            };
+            if is_dir || !is_file || encrypted || !matches(&name) {
+                continue;
+            }
+            let tmp = rar_temp_path();
+            let outcome = (|| -> Result<bool, String> {
+                let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+                archive
+                    .extract(index, &mut file)
+                    .map_err(|e| format!("解压 RAR 条目失败（{}）：{}", name, e))?;
+                drop(file);
+                let mut file = File::open(&tmp).map_err(|e| e.to_string())?;
+                read(&name, &mut file)
+            })();
+            let _ = fs::remove_file(&tmp);
+            if !outcome? {
                 break;
             }
         }

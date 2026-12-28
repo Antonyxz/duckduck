@@ -1,11 +1,11 @@
-//! 把 DuckDuck 注册为压缩包（zip / 7z / tar / gz / tgz）的候选与默认打开应用。
+//! 把 DuckDuck 注册为压缩包（zip / 7z / rar / tar / gz / tgz）的候选与默认打开应用。
 //! Windows 10/11 不允许安装程序静默改写 UserChoice，因此流程是：
 //! 1. 注册 ProgID、OpenWithProgids 和 RegisteredApplications/Capabilities；
 //! 2. 尝试调用官方 IApplicationAssociationRegistration 设为默认，无 UserChoice 时写入扩展名默认值兜底；
 //! 3. 仍未能生效时（已有 UserChoice），打开系统「默认应用」确认界面让用户一键确认。
 
 pub const APP_REG_NAME: &str = "DuckDuck";
-const EXTS: [&str; 5] = [".zip", ".7z", ".tar", ".gz", ".tgz"];
+const EXTS: [&str; 6] = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz"];
 
 fn progid(ext: &str) -> String {
     format!("{}{}", APP_REG_NAME, ext)
@@ -15,6 +15,7 @@ fn type_name(ext: &str) -> &'static str {
     match ext {
         ".zip" => "DuckDuck ZIP 压缩包",
         ".7z" => "DuckDuck 7z 压缩包",
+        ".rar" => "DuckDuck RAR 压缩包",
         ".tar" => "DuckDuck TAR 归档",
         ".gz" => "DuckDuck GZip 压缩文件",
         _ => "DuckDuck TAR.GZ 压缩包",

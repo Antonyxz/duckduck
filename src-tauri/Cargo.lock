@@ -978,6 +978,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "quick-xml 0.42.0",
+ "rar-reader",
  "rfd",
  "serde",
  "serde_json",
@@ -2807,6 +2808,12 @@ checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
 dependencies = [
  "getrandom 0.3.4",
 ]
+
+[[package]]
+name = "rar-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7fe14c4af845152fdef04b4b16be2745c7539d946972cd6c72f7fae58982f7"
 
 [[package]]
 name = "raw-window-handle"

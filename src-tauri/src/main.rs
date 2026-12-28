@@ -242,6 +242,8 @@ pub(crate) fn detect_format(path: &Path) -> String {
         "zip".into()
     } else if lower.ends_with(".7z") {
         "7z".into()
+    } else if lower.ends_with(".rar") {
+        "rar".into()
     } else if lower.ends_with(".tar") {
         "tar".into()
     } else if lower.ends_with(".gz") {
@@ -429,6 +431,29 @@ fn collect_entries(p: &Path, fmt: &str) -> Result<Vec<EntryInfo>, String> {
                 });
             }
         }
+        "rar" => {
+            use rar_reader::{Archive, Limits};
+            let archive = Archive::open_path(p, Limits::default())
+                .map_err(|e| format!("无法读取 RAR（可能已加密或损坏）：{}", e))?;
+            for f in archive.entries() {
+                let date = f
+                    .modified
+                    .map(|d| {
+                        format!(
+                            "{:04}-{:02}-{:02} {:02}:{:02}",
+                            d.year, d.month, d.day, d.hour, d.minute
+                        )
+                    })
+                    .unwrap_or_default();
+                entries.push(EntryInfo {
+                    name: normalize_sep(&f.name),
+                    is_dir: f.is_dir(),
+                    size: f.size,
+                    compressed_size: f.packed_size,
+                    date,
+                });
+            }
+        }
         "tar" | "tar.gz" => {
             let file = File::open(p).map_err(|e| format!("无法打开文件：{}", e))?;
             if fmt == "tar.gz" {
@@ -519,6 +544,28 @@ fn extract_entry(path: String, name: String, dest: String) -> Result<String, Str
         std::io::copy(src, &mut dst)
     })?;
     Ok(target.to_string_lossy().to_string())
+}
+
+/// 把写入的字节累计到解压进度
+struct ProgressWriter<W: Write> {
+    inner: W,
+    progress: Arc<Mutex<ProgressInfo>>,
+}
+
+impl<W: Write> Write for ProgressWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        if n > 0 {
+            if let Ok(mut p) = self.progress.lock() {
+                p.done_bytes = p.done_bytes.saturating_add(n as u64);
+            }
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// 分块拷贝并实时累加进度（64KB 一块，大文件也能平滑更新）
@@ -615,6 +662,52 @@ fn extract_all_inner(
                     Ok(true)
                 })
                 .map_err(|e| e.to_string())?;
+        }
+        "rar" => {
+            use rar_reader::{Archive, Limits};
+            let mut archive = Archive::open_path(p, Limits::default())
+                .map_err(|e| format!("无法读取 RAR：{}", e))?;
+            let count = archive.entries().len();
+            for index in 0..count {
+                let (name, is_dir, is_file, encrypted) = {
+                    let e = &archive.entries()[index];
+                    (normalize_sep(&e.name), e.is_dir(), e.is_file(), e.encrypted)
+                };
+                if is_dir {
+                    if prepare_target(out, &name, true, false).is_err() {
+                        mark_skipped(prog);
+                    }
+                    continue;
+                }
+                if !is_file || encrypted {
+                    mark_skipped(prog);
+                    continue;
+                }
+                let target = match prepare_target(out, &name, false, false) {
+                    Ok(Some(t)) => t,
+                    _ => {
+                        mark_skipped(prog);
+                        continue;
+                    }
+                };
+                set_progress_current(prog, &name);
+                let file = match File::create(&target) {
+                    Ok(f) => f,
+                    Err(_) => {
+                        mark_skipped(prog);
+                        continue;
+                    }
+                };
+                let mut writer = ProgressWriter {
+                    inner: file,
+                    progress: prog.clone(),
+                };
+                if let Err(e) = archive.extract(index, &mut writer) {
+                    drop(writer);
+                    let _ = fs::remove_file(&target);
+                    return Err(format!("解压 RAR 条目失败（{}）：{}", name, e));
+                }
+            }
         }
         "tar" | "tar.gz" => {
             let file = File::open(p).map_err(|e| e.to_string())?;
@@ -725,7 +818,7 @@ fn archive_stem(path: &Path) -> String {
         .unwrap_or("archive");
     let lower = name.to_lowercase();
     for suffix in [
-        ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".zip", ".7z", ".tar", ".gz",
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".zip", ".7z", ".rar", ".tar", ".gz",
     ] {
         if lower.ends_with(suffix) {
             return name[..name.len() - suffix.len()].to_string();
@@ -2091,6 +2184,13 @@ mod tests {
         let (rows2, tr2) = xlsx_sheet_rows(wide, &[]);
         assert!(tr2, "超过最大列数应标记截断");
         assert_eq!(rows2[0], vec!["a"]);
+    }
+
+    #[test]
+    fn detects_rar_format_and_stem() {
+        assert_eq!(detect_format(Path::new("archive.rar")), "rar");
+        assert_eq!(detect_format(Path::new("ARCHIVE.RAR")), "rar");
+        assert_eq!(archive_stem(Path::new("archive.rar")), "archive");
     }
 
     #[test]

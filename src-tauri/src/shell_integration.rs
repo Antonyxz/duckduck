@@ -1,6 +1,6 @@
 //! Windows 资源管理器右键菜单集成（写入当前用户 HKCU，无需管理员权限）。
 //! 统一收敛为一个级联菜单「使用 DuckDuck」，鼠标悬停后再展开二级菜单：
-//! - 压缩包（zip / 7z / tar / gz / tgz）：打开、智能解压、压缩为 zip / 7z、分别压缩为 zip / 7z
+//! - 压缩包（zip / 7z / rar / tar / gz / tgz）：打开、智能解压、压缩为 zip / 7z、分别压缩为 zip / 7z
 //! - 其他任意文件：合并压缩为 zip / 7z、分别压缩为 zip / 7z
 //! - 文件夹：合并压缩为 zip / 7z、分别压缩为 zip / 7z
 //! 多选时静态动词仍会被资源管理器逐项启动，由 batch_gather 在进程侧汇总成单个任务窗口。
@@ -58,6 +58,10 @@ pub fn ensure_shell_integration() {
             &open_cmd,
         ) && matches(
             r"Software\Classes\SystemFileAssociations\.7z\shell\DuckDuck\shell\02SmartExtract\command",
+            "",
+            &smart_cmd,
+        ) && matches(
+            r"Software\Classes\SystemFileAssociations\.rar\shell\DuckDuck\shell\02SmartExtract\command",
             "",
             &smart_cmd,
         ) && matches(
@@ -243,7 +247,7 @@ pub fn register_context_menu() -> Result<(), String> {
     let seven_each_label = "分别压缩为 7z 文件";
 
     // 清理旧版（平铺在顶层的独立菜单项）
-    let archive_exts = [".zip", ".7z", ".tar", ".gz", ".tgz"];
+    let archive_exts = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz"];
     for ext in archive_exts {
         let shell = format!("Software\\Classes\\SystemFileAssociations\\{}\\shell", ext);
         delete_key(&format!("{}\\DuckDuckOpen", shell));
@@ -281,8 +285,8 @@ pub fn register_context_menu() -> Result<(), String> {
 
     // 其他任意文件：排除已注册的压缩包扩展名，避免和上面的级联菜单重复
     let not_archive = "NOT System.FileExtension:=.zip AND NOT System.FileExtension:=.7z \
-        AND NOT System.FileExtension:=.tar AND NOT System.FileExtension:=.gz \
-        AND NOT System.FileExtension:=.tgz";
+        AND NOT System.FileExtension:=.rar AND NOT System.FileExtension:=.tar \
+        AND NOT System.FileExtension:=.gz AND NOT System.FileExtension:=.tgz";
     write_cascade(
         "Software\\Classes\\*\\shell\\DuckDuck",
         menu_label,
@@ -328,7 +332,7 @@ pub fn unregister_context_menu() -> Result<(), String> {
         }
     }
 
-    for ext in [".zip", ".7z", ".tar", ".gz", ".tgz"] {
+    for ext in [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz"] {
         let shell = format!("Software\\Classes\\SystemFileAssociations\\{}\\shell", ext);
         delete_key(&format!("{}\\DuckDuck", shell));
         delete_key(&format!("{}\\DuckDuckOpen", shell));
