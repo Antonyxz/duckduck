@@ -1,6 +1,6 @@
 [package]
 name = "duckduck"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 
 [build-dependencies]
@@ -29,9 +29,11 @@ windows = { version = "0.62", features = [
   "Win32_System_Registry",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
+  "Win32_System_Variant",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"

@@ -18,6 +18,7 @@ mod shell_integration;
 mod entry_reader;
 mod associations;
 mod batch_gather;
+mod shell_selection;
 
 /// 压缩包内的一个条目（文件 / 文件夹）
 #[derive(Serialize, Clone, Debug)]
@@ -2239,13 +2240,19 @@ fn main() {
         };
         state.pending_batch = Some(pending);
         forced_task_mode = Some(mode);
-    } else if let Some(action) = parse_launch_action() {
-        // 多选时资源管理器按项启动进程：客户端只交接路径并立即退出，
-        // 由独立后台汇总进程等待整批路径后统一弹出一个进度窗口。
-        if batch_gather::is_task_mode(&action.mode)
-            && batch_gather::dispatch_to_worker(&action.mode, &action.paths)
-        {
-            std::process::exit(0);
+    } else if let Some(mut action) = parse_launch_action() {
+        // 多选时资源管理器按项启动进程：优先从资源管理器当前选中项读取整批路径，
+        // 由一个进程直接处理，其余同批进程立即退出；读取失败时退回后台汇总进程。
+        if batch_gather::is_task_mode(&action.mode) {
+            match batch_gather::resolve_action(&action.mode, &action.paths) {
+                batch_gather::BatchResolution::Ready(paths) => action.paths = paths,
+                batch_gather::BatchResolution::Duplicate => std::process::exit(0),
+                batch_gather::BatchResolution::Worker => {
+                    if batch_gather::dispatch_to_worker(&action.mode, &action.paths) {
+                        std::process::exit(0);
+                    }
+                }
+            }
         }
         // 交接失败时退化：本进程按普通任务窗口处理自己的路径
         if let Ok(mut l) = state.launch.lock() {

@@ -54,6 +54,47 @@ pub fn is_task_mode(mode: &str) -> bool {
     )
 }
 
+pub enum BatchResolution {
+    /// 本进程直接处理这批完整路径
+    Ready(Vec<String>),
+    /// 同一批选择已有进程在处理，本进程直接退出
+    Duplicate,
+    /// 无法读取资源管理器选中项（如桌面/命令行），退回多进程汇总
+    Worker,
+}
+
+fn fnv1a(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// 归一化路径用于计算批次指纹
+fn norm_key(p: &str) -> String {
+    p.trim()
+        .trim_matches('"')
+        .trim_end_matches(|c| c == '\\' || c == '/')
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+/// 解析当前任务对应的完整选择；资源管理器多选时所有客户端会得到同一组路径，
+/// 用按选择指纹命名的互斥体保证只有一个进程处理，其他进程立即退出。
+pub fn resolve_action(mode: &str, invoked: &[String]) -> BatchResolution {
+    #[cfg(windows)]
+    {
+        windows_impl::resolve_action(mode, invoked)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mode;
+        BatchResolution::Ready(dedupe_paths(invoked.to_vec()))
+    }
+}
+
 /// 客户端：把路径交给汇总进程；没有汇总进程时会启动一个。
 /// 返回 false 表示交接失败，本进程按普通任务窗口自行处理。
 pub fn dispatch_to_worker(mode: &str, paths: &[String]) -> bool {
@@ -329,6 +370,49 @@ mod windows_impl {
         pending.publish(dedupe_paths(paths));
     }
 
+    pub fn resolve_action(mode: &str, invoked: &[String]) -> super::BatchResolution {
+        use super::BatchResolution;
+        if invoked.len() != 1 {
+            return BatchResolution::Ready(dedupe_paths(invoked.to_vec()));
+        }
+        let Some(selected) = crate::shell_selection::selected_paths_containing(&invoked[0]) else {
+            return BatchResolution::Worker;
+        };
+        let paths = dedupe_paths(selected);
+        if paths.is_empty() {
+            return BatchResolution::Worker;
+        }
+        // 批次指纹：模式 + 排序后的路径列表
+        let mut keys: Vec<String> = paths.iter().map(|p| super::norm_key(p)).collect();
+        keys.sort();
+        let key_input = format!("{}\n{}", mode, keys.join("\n"));
+        let user = safe_part(&std::env::var("USERNAME").unwrap_or_default());
+        let mutex_name = format!(
+            r"Local\DuckDuckJob_{}_{}_{:016x}",
+            user,
+            safe_part(mode),
+            super::fnv1a(&key_input)
+        );
+        let wname = wide(&mutex_name);
+        let handle = unsafe { CreateMutexW(None, true, PCWSTR(wname.as_ptr())) };
+        match handle {
+            Ok(h) => {
+                let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+                if already_exists {
+                    unsafe {
+                        let _ = CloseHandle(h);
+                    }
+                    BatchResolution::Duplicate
+                } else {
+                    // 持有互斥体直到本进程退出（任务窗口关闭），其他同批客户端会直接退出
+                    let _ = h;
+                    BatchResolution::Ready(paths)
+                }
+            }
+            Err(_) => BatchResolution::Ready(paths),
+        }
+    }
+
     pub fn start_worker(mode: &str) -> Option<PendingBatch> {
         let pending = PendingBatch::new(mode);
         let pending_for_thread = pending.clone();
@@ -390,5 +474,14 @@ mod tests {
         assert!(is_task_mode("compress-zip"));
         assert!(is_task_mode("compress-7z-each"));
         assert!(!is_task_mode("open"));
+    }
+
+    #[test]
+    fn multiple_invoked_paths_are_used_directly() {
+        let paths = vec!["C:\\A\\x".to_string(), "C:\\A\\y".to_string()];
+        match super::resolve_action("compress-zip", &paths) {
+            super::BatchResolution::Ready(p) => assert_eq!(p, paths),
+            _ => panic!("多路径命令行参数应直接作为一批处理"),
+        }
     }
 }
