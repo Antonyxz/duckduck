@@ -208,6 +208,7 @@ function renderNavWindow() {
     el.style.paddingLeft = (10 + folder.depth * 14) + 'px';
     el.innerHTML = '<span class="ni"></span><span></span>';
     el.lastChild.textContent = folder.name;
+    el.lastChild.title = folder.name;
     el.onclick = () => {
       const path = [];
       for (let f = folder; f.parent; f = f.parent) path.push(f.name);

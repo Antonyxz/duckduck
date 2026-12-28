@@ -116,6 +116,10 @@ html, body {
 }
 .nav-item:hover { background: #ededed; }
 .nav-item.active { background: #cce8ff; color: #004f8f; }
+.nav-item > span:last-child {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .ni {
   width: 15px; height: 12px; flex: none; border-radius: 2px;
   background: #f2c14e; border: 1px solid #d9a825; position: relative;
